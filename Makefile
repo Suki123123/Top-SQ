@@ -1,95 +1,69 @@
-# User must provide a desired compiler
-ifndef COMPILER
-$(error "Please set COMPILER=<nvc,gcc>")
+# ==========================================
+#  TopOpt Multi-GPU 极简版 Makefile (Fix for 4090)
+# ==========================================
+
+# 1. 编译器与核心参数
+CC      = nvc
+# 关键修复：
+# - 去掉了 -march=native (修复 llc 报错)
+# - 强制指定 -gpu=cc80 (兼容 4090 和旧版 nvhpc)
+# - 必须保留 -mp=gpu (启用 OpenMP Offloading)
+CFLAGS  = -O3 -std=c17 -mp=gpu -gpu=cc89,cuda12.2 -gpu=fastmath -DDTU_HPC
+
+# 2. 依赖库路径 (指向你的 local_512)
+SS_DIR  = $(HOME)/local_512
+INCPATH = -I$(SS_DIR)/include
+# 链接库：显式列出所有需要的库
+LIBS    = -L$(SS_DIR)/lib -lcholmod -lsuitesparseconfig -lamd -lcolamd -lopenblas -lm
+
+# 3. 宏定义 (对应原 Makefile 的逻辑)
+# USE_CHOLMOD=1: 开启直接求解器
+# MFLEVELS=2: 多重网格层级
+# ENABLE_MIXED_PRECISION: 启用混合精度 (1=启用, 0=禁用)
+ENABLE_MP ?= 1
+MFLEVELS  ?= 2
+USE_CHOLMOD ?= 1
+
+# 条件定义USE_CHOLMOD（只有值为1时才定义）
+ifeq ($(USE_CHOLMOD),1)
+CHOLMOD_DEF = -DUSE_CHOLMOD
 else
-ifeq ("$(wildcard config/$(COMPILER).mkf)","")
-$(error "config/$(COMPILER).mkf does not exist")
-endif
-include config/$(COMPILER).mkf
+CHOLMOD_DEF =
 endif
 
-ifdef GPU
-ifeq ("$(wildcard config/gpu/$(GPU).mkf)","")
-$(error "config/gpu/$(GPU).mkf does not exist")
-endif
-include config/gpu/$(GPU).mkf
-endif
+DEFS    = $(CHOLMOD_DEF) -DMFLEVELS=$(MFLEVELS) \
+          -DENABLE_MIXED_PRECISION=$(ENABLE_MP)
 
-# Definitions
-ifndef USE_CHOLMOD
-USE_CHOLMOD=1
-endif
+# 4. 源文件列表 (照搬原 Makefile)
+OBJFILES = stencil_methods.o stencil_assembly.o stencil_solvers.o \
+           stencil_grid_utility.o stencil_optimization.o local_matrix.o \
+           eightColor_methods.o gpu_grid.o gpu_methods.o
+OBJ      = $(addprefix lib/,$(OBJFILES))
 
-ifdef STENCIL_SIZE_Y
-DEFS += -DSTENCIL_SIZE_Y=$(STENCIL_SIZE_Y)
-endif
+# ==========================================
+#  编译规则
+# ==========================================
 
-ifdef SIMD
-ifeq ("$(SIMD)","1")
-DEFS += -DSIMD=$(SIMD)
-endif
-endif
-
-ifdef USE_CHOLMOD
-ifeq ("$(USE_CHOLMOD)","1")
-DEFS += -DUSE_CHOLMOD=$(USE_CHOLMOD)
-endif
-endif
-
-ifndef MFLEVELS
-MFLEVELS=2
-endif
-
-DEFS+= -DMFLEVELS=$(MFLEVELS)
-
-# Standard settings which are identical for all compilers
-ifdef LUMI
-#CPPFLAGS = -I/pfs/lustrep2/users/rydahlan/suitesparse/SuiteSparse-5.1.2/include -I/pfs/lustrep2/users/rydahlan/blas/BLAS-3.11.0/include
-LDFLAGS += -L/pfs/lustrep2/users/rydahlan/suitesparse/SuiteSparse-5.1.2/lib 
-#LDFLAGS += -L/pfs/lustrep2/users/rydahlan/blas/BLAS-3.11.0/lib
-#LDFLAGS += -L/pfs/lustrep2/users/rydahlan/suitesparse/SuiteSparse-5.1.2/lib -L/pfs/lustrep2/users/rydahlan/cblas/CBLAS/lib -lcblas
-#LDFLAGS += -L/pfs/lustrep2/users/rydahlan/blas/BLAS-3.11.0 -lblas
-CPPFLAGS += -I/pfs/lustrep2/users/rydahlan/suitesparse/SuiteSparse-5.1.2/include
-#CPPFLAGS += -I/pfs/lustrep2/users/rydahlan/cblas/CBLAS/include
-#CPPFLAGS += -I/pfs/lustrep2/users/rydahlan/blas/BLAS-3.11.0
-CPPFLAGS += -I/opt/cray/pe/libsci/22.08.1.1/CRAY/9.0/x86_64/include
-LDFLAGS += -L/opt/cray/pe/libsci/22.08.1.1/CRAY/9.0/x86_64/lib -lsci_cray
-else
-CPPFLAGS += -I/appl/SuiteSparse/5.1.2-sl73/include -I/appl/OpenBLAS/0.2.20/XeonGold6226R/gcc-6.4.0/include
-LDFLAGS += -L/appl/SuiteSparse/5.1.2-sl73/lib -L/appl/OpenBLAS/0.2.20/XeonGold6226R/gcc-6.4.0/lib
-endif
-
-LDLIBS = -lm -lcholmod -lsuitesparseconfig -lcxsparse
-ifndef LUMI
-LDLIBS += -lopenblas
-else
-LDLIBS += -lgfortran
-endif
-
-OBJFILES = stencil_methods.o stencil_assembly.o stencil_solvers.o stencil_grid_utility.o stencil_optimization.o local_matrix.o eightColor_methods.o gpu_grid.o gpu_methods.o
-OBJ = $(addprefix lib/,$(OBJFILES))
-
+# 默认目标
 all: top3d
 
-
+# 链接主程序
 top3d: top3d.o $(OBJ)
-	$(CC) $(CFLAGS) -o $@ $^ $(LDFLAGS) $(LDLIBS)
+	@echo "Linking top3d..."
+	$(CC) $(CFLAGS) -o $@ $^ $(LIBS)
 
-top3d.o: top3d.c include/definitions.h
-	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ -c $< $(DEFS)
+# 编译主文件
+top3d.o: top3d.c
+	@echo "Compiling top3d.c..."
+	$(CC) $(CFLAGS) $(INCPATH) $(DEFS) -c $< -o $@
 
-lib/%.o: src/%.c include/definitions.h
-	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ -c $< $(DEFS)
+# 编译 lib/ 下的子模块
+lib/%.o: src/%.c
+	@echo "Compiling $<..."
+	$(CC) $(CFLAGS) $(INCPATH) $(DEFS) -c $< -o $@
 
-.PHONY: clean
+# 清理规则
 clean:
-	-rm -f top3d *.o lib/*.o
+	rm -f top3d *.o lib/*.o
 
-.PHONY: info
-info:
-	$(info "COMPILER=$(COMPILER)")
-	$(info "CC=$(CC)")
-	$(info "CFLAGS=$(CFLAGS)")
-	$(info "LDFLAGS=$(LDFLAGS)")
-	$(info "LDLIBS=$(LDLIBS)")
-	$(info "DEFS=$(DEFS)")
+.PHONY: clean all

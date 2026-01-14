@@ -103,6 +103,7 @@ void top3dmgcg(const uint_fast32_t nelx, const uint_fast32_t nely,
   }
 
   const int num_devices = omp_get_num_devices();
+  
   gpuGrid gpu_grid = init_gpu_grid(&gridContext,nl,num_devices,x,xtmp,xnew,dv,dc,F,U,&solverData);
   target_enter_data(&gpu_grid,nl);
 
@@ -196,6 +197,7 @@ void top3dmgcg(const uint_fast32_t nelx, const uint_fast32_t nely,
   printf("# Iterations | Domain size | Objective value | Volume | Wall time | Threads | Devices | MF levels | Total levels | CPU time\n");
   printf("%12d   %11lu   %15.3e   %6.3f   %9.3f   %7d   %7d   %9d   %12u   %8.3f\n",
           loop,nelx*nely*nelz,c, vol, omp_get_wtime() - start_wtime,omp_get_max_threads(),omp_get_num_devices(),number_of_matrix_free_levels,(unsigned int) nl,cpu_time);
+
   target_exit_data(&gpu_grid,nl);
   free_gpu_grid(&gpu_grid);
 

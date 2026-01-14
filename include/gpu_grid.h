@@ -149,4 +149,18 @@ void sum_west_halo_MTYPE(gpuNode * node,MTYPE * d, const int l);
 
 void sum_east_halo_MTYPE(gpuNode * node,MTYPE * d, const int l);
 
+// ============================================================================
+// 混合精度优化函数声明
+// ============================================================================
+
+// 混合精度归约函数
+void get_rho_mixed_precision(gpuGrid * gpu_grid, double * val);
+void F_norm_mixed_precision(gpuGrid * gpu_grid, double * val);
+void r_norm_mixed_precision(gpuGrid * gpu_grid, double * val);
+void p_q_inner_product_mixed_precision(gpuGrid * gpu_grid, double * val);
+
+// 混合精度Jacobi平滑器
+void smoothDampedJacobi_halo_gpu_optimized(gpuGrid * gpu_grid, 
+    const uint_fast32_t l, const uint_fast32_t nswp, const CTYPE omega);
+
 #endif

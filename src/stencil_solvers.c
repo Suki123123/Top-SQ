@@ -273,11 +273,11 @@ void solveStateMG_halo(gpuGrid * gpu_grid,const struct gridContext gc, DTYPE *x,
     }
   }
 
-  CTYPE rhoold = 0.0;
-  CTYPE dpr;
-  CTYPE alpha;
-  CTYPE rho;
-
+  // 使用double类型提高精度
+  double rhoold = 0.0;
+  double dpr;
+  double alpha;
+  double rho;
 
     // setup residual vector
     copy_U_to_z(gpu_grid);
@@ -289,8 +289,15 @@ void solveStateMG_halo(gpuGrid * gpu_grid,const struct gridContext gc, DTYPE *x,
 
     // setup scalars
     const MTYPE omega = 0.6;
-    CTYPE bnorm = 0.0;
-    F_norm(gpu_grid,&bnorm);
+    double bnorm = 0.0;
+    
+#if ENABLE_MIXED_PRECISION
+    F_norm_mixed_precision(gpu_grid, &bnorm);
+#else
+    CTYPE bnorm_tmp = 0.0;
+    F_norm(gpu_grid, &bnorm_tmp);
+    bnorm = (double)bnorm_tmp;
+#endif
 
     const int maxIter = 200;
   
@@ -302,27 +309,45 @@ void solveStateMG_halo(gpuGrid * gpu_grid,const struct gridContext gc, DTYPE *x,
       VcyclePreconditioner(gpu_grid,gc, data, x, nl, omega, nswp,cpu_time);
 
       rho = 0.0;
-      get_rho(gpu_grid,&rho);
+#if ENABLE_MIXED_PRECISION
+      get_rho_mixed_precision(gpu_grid, &rho);
+#else
+      CTYPE rho_tmp = 0.0;
+      get_rho(gpu_grid, &rho_tmp);
+      rho = (double)rho_tmp;
+#endif
 
-      CTYPE beta = (iter == 0) ? 0.0 : rho / rhoold;
+      double beta = (iter == 0) ? 0.0 : rho / rhoold;
 
-      beta_p_plus_z(gpu_grid,beta);
+      beta_p_plus_z(gpu_grid, (CTYPE)beta);
 
       applyStateOperator_stencil_xp_q(gpu_grid);
 
       dpr = 0.0;
-      p_q_inner_product(gpu_grid,&dpr);
+#if ENABLE_MIXED_PRECISION
+      p_q_inner_product_mixed_precision(gpu_grid, &dpr);
+#else
+      CTYPE dpr_tmp = 0.0;
+      p_q_inner_product(gpu_grid, &dpr_tmp);
+      dpr = (double)dpr_tmp;
+#endif
       alpha = rho / dpr;
       rhoold = rho;
 
-      cg_step_u_and_r(gpu_grid,alpha);
+      cg_step_u_and_r(gpu_grid, (CTYPE)alpha);
 
-      CTYPE rnorm = 0.0;
-      r_norm(gpu_grid,&rnorm);
-      const CTYPE relres = rnorm / bnorm;
+      double rnorm = 0.0;
+#if ENABLE_MIXED_PRECISION
+      r_norm_mixed_precision(gpu_grid, &rnorm);
+#else
+      CTYPE rnorm_tmp = 0.0;
+      r_norm(gpu_grid, &rnorm_tmp);
+      rnorm = (double)rnorm_tmp;
+#endif
+      const double relres = rnorm / bnorm;
 
       (*finalIter) = iter;
-      (*finalRes) = relres;
+      (*finalRes) = (float)relres;
       if (verbose == 2){
         printf("it: %i, res=%e\n", iter, relres);
       }

@@ -14,6 +14,13 @@
 #define MAX(a, b) ((a) > (b) ? (a) : (b))
 #define MIN(a, b) ((a) > (b) ? (b) : (a))
 
+// ============================================================================
+// 优化开关 - 可通过编译选项控制
+// ============================================================================
+#ifndef ENABLE_MIXED_PRECISION
+#define ENABLE_MIXED_PRECISION 1   // 启用混合精度
+#endif
+
 // define stencil sizes at compile time
 #define STENCIL_SIZE_X 1
 #ifndef STENCIL_SIZE_Y
@@ -158,3 +165,7 @@ typedef struct gpuGrid{
 	int num_targets;
 	gpuNode * targets;
 } gpuGrid;
+
+// 前向声明负载均衡结构（完整定义在 load_balancing.h）
+struct LoadBalanceState;
+struct LoadBalanceConfig;

@@ -1,4 +1,5 @@
 #include "../include/gpu_grid.h"
+#include "../include/mixed_precision.h"
 #include <omp.h>
 #include <math.h>
 
@@ -256,7 +257,7 @@ void target_enter_data(gpuGrid * gpu_grid,const int nl){
             if (DEBUGGING_MODE) printf("Mapped pKE level %d to gpu %d\n",l,node->id);
             #ifdef USE_CHOLMOD
             if (l == nl-1){
-                #pragma omp target enter data map(to :node->rhs[:nrows]) device(node->id) 
+                #pragma omp target enter data map(to :node->rhs[:nrows]) device(node->id)
             }
             #endif
         }
@@ -449,4 +450,220 @@ void sum_east_halo_MTYPE(gpuNode * node,MTYPE * d, const int l)
   for (int i = 0;i<3*size;i++){
     d[ndof-3*size+i] += buffer[3*size+i];
   }
+}
+
+
+// ============================================================================
+// 混合精度归约函数
+// ============================================================================
+
+#if ENABLE_MIXED_PRECISION
+
+// 混合精度内积：float输入，double累加
+static double reduce_inner_product_mixed(CTYPE *x, CTYPE *y, gpuNode * node, const int l) {
+    double val = 0.0;
+    const int start = node->dims.offset[l];
+    const int end = start + node->dims.length[l];
+    
+    #pragma omp target teams distribute parallel for \
+        reduction(+:val) map(always,tofrom:val) device(node->id)
+    for (uint_fast32_t i = start; i < end; i++) {
+        val += (double)x[i] * (double)y[i];
+    }
+    return val;
+}
+
+void get_rho_mixed_precision(gpuGrid * gpu_grid, double * val) {
+    double tmp[gpu_grid->num_targets];
+    
+    #pragma omp parallel num_threads(gpu_grid->num_targets) shared(tmp)
+    {
+        gpuNode * node = &(gpu_grid->targets[omp_get_thread_num()]);
+        tmp[omp_get_thread_num()] = reduce_inner_product_mixed(
+            node->solver.mg[0].r, node->solver.mg[0].z, node, 0);
+    }
+    
+    // Kahan求和减少累加误差
+    *val = 0.0;
+    double c = 0.0;
+    for (int it = 0; it < gpu_grid->num_targets; it++) {
+        double y = tmp[it] - c;
+        double t = *val + y;
+        c = (t - *val) - y;
+        *val = t;
+    }
+}
+
+void F_norm_mixed_precision(gpuGrid * gpu_grid, double * val) {
+    double tmp[gpu_grid->num_targets];
+    
+    #pragma omp parallel num_threads(gpu_grid->num_targets) shared(tmp)
+    {
+        gpuNode * node = &(gpu_grid->targets[omp_get_thread_num()]);
+        tmp[omp_get_thread_num()] = reduce_inner_product_mixed(
+            node->F, node->F, node, 0);
+    }
+    
+    *val = 0.0;
+    for (int it = 0; it < gpu_grid->num_targets; it++) {
+        *val += tmp[it];
+    }
+    *val = sqrt(*val);
+}
+
+void r_norm_mixed_precision(gpuGrid * gpu_grid, double * val) {
+    double tmp[gpu_grid->num_targets];
+    
+    #pragma omp parallel num_threads(gpu_grid->num_targets) shared(tmp)
+    {
+        gpuNode * node = &(gpu_grid->targets[omp_get_thread_num()]);
+        tmp[omp_get_thread_num()] = reduce_inner_product_mixed(
+            node->solver.mg[0].r, node->solver.mg[0].r, node, 0);
+    }
+    
+    *val = 0.0;
+    for (int it = 0; it < gpu_grid->num_targets; it++) {
+        *val += tmp[it];
+    }
+    *val = sqrt(*val);
+}
+
+void p_q_inner_product_mixed_precision(gpuGrid * gpu_grid, double * val) {
+    double tmp[gpu_grid->num_targets];
+    
+    #pragma omp parallel num_threads(gpu_grid->num_targets) shared(tmp)
+    {
+        gpuNode * node = &(gpu_grid->targets[omp_get_thread_num()]);
+        tmp[omp_get_thread_num()] = reduce_inner_product_mixed(
+            node->solver.cg.p, node->solver.cg.q, node, 0);
+    }
+    
+    *val = 0.0;
+    for (int it = 0; it < gpu_grid->num_targets; it++) {
+        *val += tmp[it];
+    }
+}
+
+#else
+// 非混合精度版本 - 直接调用原始函数
+void get_rho_mixed_precision(gpuGrid * gpu_grid, double * val) {
+    CTYPE tmp;
+    get_rho(gpu_grid, &tmp);
+    *val = (double)tmp;
+}
+
+void F_norm_mixed_precision(gpuGrid * gpu_grid, double * val) {
+    CTYPE tmp;
+    F_norm(gpu_grid, &tmp);
+    *val = (double)tmp;
+}
+
+void r_norm_mixed_precision(gpuGrid * gpu_grid, double * val) {
+    CTYPE tmp;
+    r_norm(gpu_grid, &tmp);
+    *val = (double)tmp;
+}
+
+void p_q_inner_product_mixed_precision(gpuGrid * gpu_grid, double * val) {
+    CTYPE tmp;
+    p_q_inner_product(gpu_grid, &tmp);
+    *val = (double)tmp;
+}
+#endif
+
+// ============================================================================
+// 优化版Jacobi平滑器（带性能监测）
+// ============================================================================
+
+static void smoothDampedJacobi_kernel_mixed(gpuNode * node, const int l, 
+    const CTYPE omega, const int xmin, const int xmax)
+{
+    const MTYPE *invD = node->solver.mg[l].invD;
+    CTYPE *z = node->solver.mg[l].z;
+    const CTYPE *r = node->solver.mg[l].r;
+    CTYPE *d = node->solver.mg[l].d;
+    
+    const uint_fast32_t nely = node->dims.nely[l];
+    const uint_fast32_t nelz = node->dims.nelz[l];
+    const uint_fast32_t wrapy = node->dims.wrapy[l];
+    const uint_fast32_t wrapz = node->dims.wrapz[l];
+
+#if ENABLE_MIXED_PRECISION
+    // 使用double进行中间计算，提高数值稳定性
+    #pragma omp target teams distribute parallel for collapse(3) \
+        schedule(static) device(node->id)
+    for (int i = xmin; i < xmax; i++) {
+        for (int k = 1; k < nelz + 2; k++) {
+            for (int j = 1; j < nely + 2; j++) {
+                const int nidx = i * wrapy * wrapz + wrapy * k + j;
+                for (int ii = 0; ii < 3; ii++) {
+                    const uint32_t idx = 3 * nidx + ii;
+                    double update = (double)omega * invD[idx] *
+                                   ((double)r[idx] - (double)d[idx]);
+                    z[idx] += (CTYPE)update;
+                }
+            }
+        }
+    }
+#else
+    // 原始实现
+    #pragma omp target teams distribute parallel for collapse(3) \
+        schedule(static) device(node->id)
+    for (int i = xmin; i < xmax; i++) {
+        for (int k = 1; k < nelz + 2; k++) {
+            for (int j = 1; j < nely + 2; j++) {
+                const int nidx = i * wrapy * wrapz + wrapy * k + j;
+                for (int ii = 0; ii < 3; ii++) {
+                    const uint32_t idx = 3 * nidx + ii;
+                    z[idx] += omega * invD[idx] * (r[idx] - d[idx]);
+                }
+            }
+        }
+    }
+#endif
+}
+
+void smoothDampedJacobi_halo_gpu_optimized(gpuGrid * gpu_grid, 
+    const uint_fast32_t l, const uint_fast32_t nswp, const CTYPE omega)
+{
+    for (int s = 0; s < nswp; s++) {
+        if (l > number_of_matrix_free_levels) {
+            applyStateOperatorSubspaceMatrix_gpu(gpu_grid, l);
+        } else if (l > 0) {
+            applyStateOperatorSubspace_halo_gpu(gpu_grid, l);
+        } else {
+            applyStateOperator_stencil_xz_d(gpu_grid, l);
+        }
+
+        #pragma omp parallel num_threads(gpu_grid->num_targets)
+        {
+            int tid = omp_get_thread_num();
+            gpuNode * node = &(gpu_grid->targets[tid]);
+            
+            int xmin = (node->prev == NULL) ? 1 : 2;
+            int xmax = node->dims.nelx[l] + 2;
+            
+            if (node->prev != NULL) {
+                smoothDampedJacobi_kernel_mixed(node, l, omega, 
+                    xmin, xmin + LENGTH_LEFT);
+                xmin += LENGTH_LEFT;
+            }
+            if (node->next != NULL) {
+                smoothDampedJacobi_kernel_mixed(node, l, omega,
+                    xmax - LENGTH_RIGHT, xmax);
+                xmax -= LENGTH_RIGHT;
+            }
+
+            #pragma omp barrier
+
+            if (node->prev != NULL) {
+                SEND_MG_PREV(node, z, l)
+            }
+            if (node->next != NULL) {
+                SEND_MG_NEXT(node, z, l)
+            }
+            
+            smoothDampedJacobi_kernel_mixed(node, l, omega, xmin, xmax);
+        }
+    }
 }
