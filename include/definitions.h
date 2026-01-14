@@ -5,7 +5,15 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+
+#ifdef USE_CHOLMOD
 #include "cholmod.h"
+#endif
+
+#ifdef USE_CUSOLVER
+#include <cusolverSp.h>
+#include <cusparse.h>
+#endif
 
 #define __force_inline __attribute__((always_inline))
 #define __force_unroll __attribute__((optimize("unroll-loops")))
@@ -79,6 +87,7 @@ struct CSRMatrix {
 };
 
 struct CoarseSolverData {
+#ifdef USE_CHOLMOD
   cholmod_common *cholmodCommon;
   cholmod_sparse *sparseMatrix;
   cholmod_factor *factoredMatrix;
@@ -88,6 +97,21 @@ struct CoarseSolverData {
 
   cholmod_dense *Y_workspace;
   cholmod_dense *E_workspace;
+#endif
+
+#ifdef USE_CUSOLVER
+  // 使用LAPACK替代cuSOLVER，避免CUDA上下文冲突
+  int *h_csrRowPtr;
+  int *h_csrColInd;
+  double *h_csrVal;
+  double *h_b;
+  double *h_x;
+  
+  int nrows;
+  int nnz;
+  int reorder;
+  int singularity;
+#endif
 };
 
 // Gonjugate gradient data structure
@@ -133,7 +157,7 @@ typedef struct solver_ptrs {
   // explicitly assembled matrices
   struct CSRMatrix *coarseMatrices;
 
-  #ifdef USE_CHOLMOD
+  #if defined(USE_CHOLMOD) || defined(USE_CUSOLVER)
   struct CoarseSolverData bottomSolver;
   #endif
 } solver_ptrs;

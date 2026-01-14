@@ -151,7 +151,7 @@ void VcyclePreconditioner(gpuGrid * gpu_grid,const struct gridContext gc,solver_
                           const int nl, CTYPE omega,
                           const int nswp,double * cpu_time) {
   int last_layer_on_cpu = 0;
-  #ifdef USE_CHOLMOD
+  #if defined(USE_CHOLMOD) || defined(USE_CUSOLVER)
     last_layer_on_cpu  = 1;
   #endif
 
@@ -196,6 +196,28 @@ void VcyclePreconditioner(gpuGrid * gpu_grid,const struct gridContext gc,solver_
     //solveSubspaceMatrix(gc, nl-1, data->bottomSolver, mg[nl-1].r, mg[nl-1].z);
     double tmp_time = omp_get_wtime();
     solveSubspaceMatrix_gpu(gpu_grid,nl,data->bottomSolver);
+    *cpu_time += omp_get_wtime()-tmp_time;
+
+    #pragma omp parallel num_threads(gpu_grid->num_targets)
+    {
+      gpuNode * node = &(gpu_grid->targets[omp_get_thread_num()]);
+      UPDATE_MG_TO(node,z,nl-1)
+    }
+  #elif defined(USE_CUSOLVER)
+    // 使用LAPACK在CPU上求解粗网格
+    #pragma omp parallel num_threads(gpu_grid->num_targets)
+    {
+      gpuNode * node = &(gpu_grid->targets[omp_get_thread_num()]);
+      UPDATE_MG_FROM(node,r,nl-1)
+    }
+
+    // Coarsest level
+    set_z_to_zero(gpu_grid,nl-1);
+
+    double tmp_time = omp_get_wtime();
+    // 直接使用CPU版本的LAPACK求解
+    mg_ptrs *mg = data->mg;
+    solveSubspaceMatrix_cuSolver(gc, nl-1, &data->bottomSolver, mg[nl-1].r, mg[nl-1].z);
     *cpu_time += omp_get_wtime()-tmp_time;
 
     #pragma omp parallel num_threads(gpu_grid->num_targets)
@@ -260,6 +282,11 @@ void solveStateMG_halo(gpuGrid * gpu_grid,const struct gridContext gc, DTYPE *x,
   double tmp_time = omp_get_wtime();
   factorizeSubspaceMatrix(gc, nl - 1, data->bottomSolver,
                           data->coarseMatrices[nl - 1]);
+  *cpu_time += omp_get_wtime()-tmp_time;
+  #elif defined(USE_CUSOLVER)
+  double tmp_time = omp_get_wtime();
+  factorizeSubspaceMatrix_cuSolver(gc, nl - 1, &data->bottomSolver,
+                                   data->coarseMatrices[nl - 1]);
   *cpu_time += omp_get_wtime()-tmp_time;
   #endif
   

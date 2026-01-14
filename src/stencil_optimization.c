@@ -107,6 +107,12 @@ void top3dmgcg(const uint_fast32_t nelx, const uint_fast32_t nely,
   gpuGrid gpu_grid = init_gpu_grid(&gridContext,nl,num_devices,x,xtmp,xnew,dv,dc,F,U,&solverData);
   target_enter_data(&gpu_grid,nl);
 
+  // Initialize cuSOLVER after OpenMP target data region is established
+  #ifdef USE_CUSOLVER
+  initializeCuSolver(gridContext, nl - 1, &solverData.bottomSolver,
+                     solverData.coarseMatrices[nl - 1]);
+  #endif
+
   const double start_wtime = omp_get_wtime();
   double cpu_time = 0.0;
 
@@ -212,6 +218,13 @@ void top3dmgcg(const uint_fast32_t nelx, const uint_fast32_t nely,
     writeDensityVtkFileWithHalo(nelx, nely, nelz, x,name2);
     printf("Saved result to file %s.\n",name2);
   }
+
+  #ifdef USE_CHOLMOD
+  finishCholmod(gridContext, nl - 1, &solverData.bottomSolver,
+                solverData.coarseMatrices[nl - 1]);
+  #elif defined(USE_CUSOLVER)
+  finishCuSolver(&solverData.bottomSolver);
+  #endif
 
   freeSolverData(&solverData, nl);
   freeGC(&gridContext, nl);

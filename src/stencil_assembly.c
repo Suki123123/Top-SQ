@@ -4,6 +4,8 @@
 
 #include "../include/stencil_grid_utility.h"
 
+#include <string.h>
+
 void allocateSubspaceMatrix(const struct gridContext gc, const int l,
                             struct CSRMatrix *M) {
 
@@ -486,3 +488,157 @@ void solveSubspaceMatrix(const struct gridContext gc, const int l,
       }
 }
 #endif
+
+
+#ifdef USE_CUSOLVER
+
+// 使用LAPACK (通过OpenBLAS) 进行Cholesky分解和求解
+// 这避免了cuSOLVER与OpenMP target之间的CUDA上下文冲突
+
+void initializeCuSolver(const struct gridContext gc, const int l,
+                        struct CoarseSolverData *solverData,
+                        const struct CSRMatrix M) {
+    
+    printf("[LAPACK] Initializing coarse solver: %d rows, %llu nnz\n", 
+           M.nrows, (unsigned long long)M.nnz);
+    
+    solverData->nrows = M.nrows;
+    solverData->nnz = M.nnz;
+    solverData->reorder = 0;
+    solverData->singularity = -1;
+    
+    // 分配主机内存
+    solverData->h_csrRowPtr = (int*)malloc((M.nrows + 1) * sizeof(int));
+    solverData->h_csrColInd = (int*)malloc(M.nnz * sizeof(int));
+    solverData->h_csrVal = (double*)malloc(M.nnz * sizeof(double));
+    solverData->h_b = (double*)malloc(M.nrows * sizeof(double));
+    solverData->h_x = (double*)malloc(M.nrows * sizeof(double));
+    
+    // 复制稀疏模式
+    #pragma omp parallel for
+    for (int i = 0; i < M.nrows + 1; i++) {
+        solverData->h_csrRowPtr[i] = M.rowOffsets[i];
+    }
+    
+    #pragma omp parallel for
+    for (int i = 0; i < (int)M.nnz; i++) {
+        solverData->h_csrColInd[i] = M.colIndex[i];
+    }
+    
+    printf("[LAPACK] Initialization complete\n");
+}
+
+void finishCuSolver(struct CoarseSolverData *solverData) {
+    printf("[LAPACK] Freeing resources\n");
+    
+    if (solverData->h_csrRowPtr) free(solverData->h_csrRowPtr);
+    if (solverData->h_csrColInd) free(solverData->h_csrColInd);
+    if (solverData->h_csrVal) free(solverData->h_csrVal);
+    if (solverData->h_b) free(solverData->h_b);
+    if (solverData->h_x) free(solverData->h_x);
+}
+
+void factorizeSubspaceMatrix_cuSolver(const struct gridContext gc, const int l,
+                                      struct CoarseSolverData *solverData,
+                                      const struct CSRMatrix M) {
+    // 复制矩阵数值
+    #pragma omp parallel for
+    for (int i = 0; i < (int)M.nnz; i++) {
+        solverData->h_csrVal[i] = (double)M.vals[i];
+    }
+    // LAPACK版本在求解时进行分解
+}
+
+// LAPACK函数声明
+extern void dpotrf_(char *uplo, int *n, double *a, int *lda, int *info);
+extern void dpotrs_(char *uplo, int *n, int *nrhs, double *a, int *lda, 
+                    double *b, int *ldb, int *info);
+
+void solveSubspaceMatrix_cuSolver(const struct gridContext gc, const int l,
+                                  struct CoarseSolverData *solverData, 
+                                  const CTYPE *in, CTYPE *out) {
+    const int ncell = pow(2, l);
+    const int32_t nelxc = gc.nelx / ncell;
+    const int32_t nelyc = gc.nely / ncell;
+    const int32_t nelzc = gc.nelz / ncell;
+
+    const int32_t nxc = nelxc + 1;
+    const int32_t nyc = nelyc + 1;
+    const int32_t nzc = nelzc + 1;
+
+    const int paddingyc =
+        (STENCIL_SIZE_Y - ((nelyc + 1) % STENCIL_SIZE_Y)) % STENCIL_SIZE_Y;
+    const int paddingzc =
+        (STENCIL_SIZE_Z - ((nelzc + 1) % STENCIL_SIZE_Z)) % STENCIL_SIZE_Z;
+
+    const int wrapyc = nelyc + paddingyc + 3;
+    const int wrapzc = nelzc + paddingzc + 3;
+
+    const int n = solverData->nrows;
+    
+    // 分配稠密矩阵（用于LAPACK）
+    double *A = (double*)calloc(n * n, sizeof(double));
+    
+    // 将CSR格式转换为稠密格式（只存储下三角）
+    for (int row = 0; row < n; row++) {
+        for (int idx = solverData->h_csrRowPtr[row]; idx < solverData->h_csrRowPtr[row + 1]; idx++) {
+            int col = solverData->h_csrColInd[idx];
+            double val = solverData->h_csrVal[idx];
+            // 存储为列优先格式（Fortran风格）
+            A[col * n + row] = val;
+            if (row != col) {
+                A[row * n + col] = val;  // 对称矩阵
+            }
+        }
+    }
+
+    // 复制输入到rhs
+    #pragma omp for collapse(3)
+    for (int i = 1; i < nxc + 1; i++)
+        for (int k = 1; k < nzc + 1; k++)
+            for (int j = 1; j < nyc + 1; j++) {
+                const int nidx = ((i - 1) * nyc * nzc + (k - 1) * nyc + (j - 1));
+                const int nidx_s = (i * wrapyc * wrapzc + wrapyc * k + j);
+
+                solverData->h_b[3 * nidx + 0] = in[3 * nidx_s + 0];
+                solverData->h_b[3 * nidx + 1] = in[3 * nidx_s + 1];
+                solverData->h_b[3 * nidx + 2] = in[3 * nidx_s + 2];
+            }
+
+    // 复制rhs到解向量（LAPACK会原地修改）
+    memcpy(solverData->h_x, solverData->h_b, n * sizeof(double));
+
+    // 使用LAPACK进行Cholesky分解和求解
+    char uplo = 'L';  // 下三角
+    int info;
+    int nrhs = 1;
+    
+    // Cholesky分解: A = L * L^T
+    dpotrf_(&uplo, &n, A, &n, &info);
+    if (info != 0) {
+        fprintf(stderr, "[LAPACK] dpotrf failed with info = %d\n", info);
+    }
+    
+    // 求解: L * L^T * x = b
+    dpotrs_(&uplo, &n, &nrhs, A, &n, solverData->h_x, &n, &info);
+    if (info != 0) {
+        fprintf(stderr, "[LAPACK] dpotrs failed with info = %d\n", info);
+    }
+
+    // 复制解到输出
+    #pragma omp for collapse(3)
+    for (int i = 1; i < nxc + 1; i++)
+        for (int k = 1; k < nzc + 1; k++)
+            for (int j = 1; j < nyc + 1; j++) {
+                const int nidx = ((i - 1) * nyc * nzc + (k - 1) * nyc + (j - 1));
+                const int nidx_s = (i * wrapyc * wrapzc + wrapyc * k + j);
+
+                out[3 * nidx_s + 0] = solverData->h_x[3 * nidx + 0];
+                out[3 * nidx_s + 1] = solverData->h_x[3 * nidx + 1];
+                out[3 * nidx_s + 2] = solverData->h_x[3 * nidx + 2];
+            }
+    
+    free(A);
+}
+
+#endif // USE_CUSOLVER

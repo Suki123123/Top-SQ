@@ -5,7 +5,9 @@
 #include "gpu_grid.h"
 #include "stencil_methods.h"
 #include "stencil_utility.h"
+#ifdef USE_CHOLMOD
 #include "cholmod.h"
+#endif
 #include <omp.h>
 
 /**
@@ -70,7 +72,11 @@ void getComplianceAndSensetivity_halo_gpu(gpuGrid * gpu_grid, DTYPE * c);
 
 void applyStateOperatorSubspaceMatrix_gpu(gpuGrid * gpu_grid,const int l);
 
+#ifdef USE_CHOLMOD
 void solveSubspaceMatrix_gpu(gpuGrid * gpu_grid, const int nl,
                          struct CoarseSolverData solverData);
+#endif
+
+// USE_CUSOLVER使用LAPACK在CPU上求解，不需要GPU版本的函数
 
 #endif

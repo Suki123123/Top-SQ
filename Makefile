@@ -1,44 +1,57 @@
 # ==========================================
-#  TopOpt Multi-GPU 极简版 Makefile (Fix for 4090)
+#  TopOpt Multi-GPU Makefile
 # ==========================================
 
 # 1. 编译器与核心参数
 CC      = nvc
-# 关键修复：
-# - 去掉了 -march=native (修复 llc 报错)
-# - 强制指定 -gpu=cc80 (兼容 4090 和旧版 nvhpc)
-# - 必须保留 -mp=gpu (启用 OpenMP Offloading)
 CFLAGS  = -O3 -std=c17 -mp=gpu -gpu=cc89,cuda12.2 -gpu=fastmath -DDTU_HPC
 
-# 2. 依赖库路径 (指向你的 local_512)
+# 2. 依赖库路径
 SS_DIR  = $(HOME)/local_512
-INCPATH = -I$(SS_DIR)/include
-# 链接库：显式列出所有需要的库
-LIBS    = -L$(SS_DIR)/lib -lcholmod -lsuitesparseconfig -lamd -lcolamd -lopenblas -lm
+CUDA_DIR = /usr/local/cuda
+INCPATH = -I$(SS_DIR)/include -I$(CUDA_DIR)/include
 
-# 3. 宏定义 (对应原 Makefile 的逻辑)
-# USE_CHOLMOD=1: 开启直接求解器
+# 3. 配置选项
+# USE_CHOLMOD=1: 使用CHOLMOD直接求解器
+# USE_CUSOLVER=1: 使用cuSOLVER直接求解器（替代CHOLMOD）
 # MFLEVELS=2: 多重网格层级
 # ENABLE_MIXED_PRECISION: 启用混合精度 (1=启用, 0=禁用)
 ENABLE_MP ?= 1
 MFLEVELS  ?= 2
 USE_CHOLMOD ?= 1
+USE_CUSOLVER ?= 0
 
-# 条件定义USE_CHOLMOD（只有值为1时才定义）
+# 4. 条件编译定义
 ifeq ($(USE_CHOLMOD),1)
 CHOLMOD_DEF = -DUSE_CHOLMOD
+CHOLMOD_LIBS = -L$(SS_DIR)/lib -lcholmod -lsuitesparseconfig -lamd -lcolamd
 else
 CHOLMOD_DEF =
+CHOLMOD_LIBS =
 endif
 
-DEFS    = $(CHOLMOD_DEF) -DMFLEVELS=$(MFLEVELS) \
-          -DENABLE_MIXED_PRECISION=$(ENABLE_MP)
+ifeq ($(USE_CUSOLVER),1)
+CUSOLVER_DEF = -DUSE_CUSOLVER
+# 使用LAPACK替代cuSOLVER，避免CUDA上下文冲突
+CUSOLVER_LIBS = 
+CUSOLVER_OBJ = 
+else
+CUSOLVER_DEF =
+CUSOLVER_LIBS =
+CUSOLVER_OBJ =
+endif
 
-# 4. 源文件列表 (照搬原 Makefile)
+DEFS = $(CHOLMOD_DEF) $(CUSOLVER_DEF) -DMFLEVELS=$(MFLEVELS) \
+       -DENABLE_MIXED_PRECISION=$(ENABLE_MP)
+
+# 5. 链接库
+LIBS = $(CHOLMOD_LIBS) $(CUSOLVER_LIBS) -lopenblas -lm
+
+# 6. 源文件列表
 OBJFILES = stencil_methods.o stencil_assembly.o stencil_solvers.o \
            stencil_grid_utility.o stencil_optimization.o local_matrix.o \
            eightColor_methods.o gpu_grid.o gpu_methods.o
-OBJ      = $(addprefix lib/,$(OBJFILES))
+OBJ = $(addprefix lib/,$(OBJFILES)) $(CUSOLVER_OBJ)
 
 # ==========================================
 #  编译规则
@@ -67,3 +80,16 @@ clean:
 	rm -f top3d *.o lib/*.o
 
 .PHONY: clean all
+
+# ==========================================
+#  使用说明
+# ==========================================
+# 使用CHOLMOD（默认）:
+#   make clean && make
+#
+# 使用LAPACK替代CHOLMOD（无需SuiteSparse依赖）:
+#   make clean && make USE_CHOLMOD=0 USE_CUSOLVER=1
+#
+# 注意：USE_CUSOLVER选项实际上使用LAPACK进行粗网格求解，
+# 因为cuSOLVER与OpenMP target存在CUDA上下文冲突。
+# 对于小规模粗网格（通常<1000自由度），LAPACK性能足够好。

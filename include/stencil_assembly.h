@@ -3,7 +3,7 @@
 #include "definitions.h"
 
 #ifdef USE_CHOLMOD
-#include "cholmod.h" //<suitesparse/cholmod.h>
+#include "cholmod.h"
 #endif
 
 
@@ -35,4 +35,20 @@ void factorizeSubspaceMatrix(const struct gridContext gc, const int l,
 void solveSubspaceMatrix(const struct gridContext gc, const int l,
                          struct CoarseSolverData solverData, const CTYPE *in,
                          CTYPE *out);
+#endif
+
+#ifdef USE_CUSOLVER
+void initializeCuSolver(const struct gridContext gc, const int l,
+                        struct CoarseSolverData *solverData,
+                        const struct CSRMatrix M);
+
+void finishCuSolver(struct CoarseSolverData *solverData);
+
+void factorizeSubspaceMatrix_cuSolver(const struct gridContext gc, const int l,
+                                      struct CoarseSolverData *solverData,
+                                      const struct CSRMatrix M);
+
+void solveSubspaceMatrix_cuSolver(const struct gridContext gc, const int l,
+                                  struct CoarseSolverData *solverData, 
+                                  const CTYPE *in, CTYPE *out);
 #endif

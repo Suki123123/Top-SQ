@@ -8,6 +8,7 @@
  **/
 
 #include <cblas.h>
+#include <string.h>
 
 __force_inline inline void
 loadStencilInput_gpu(const uint_fast32_t wrapy, const uint_fast32_t wrapz, const int i_center,
@@ -2202,7 +2203,6 @@ void solveSubspaceMatrix_gpu_kernel_2(gpuNode * node,const int nl)
         out[3 * nidx_s + 1] = sol[3 * nidx + 1];
         out[3 * nidx_s + 2] = sol[3 * nidx + 2];
       }
-
 }
 
 void solveSubspaceMatrix_gpu(gpuGrid * gpu_grid, const int nl,
@@ -2214,10 +2214,7 @@ void solveSubspaceMatrix_gpu(gpuGrid * gpu_grid, const int nl,
     solveSubspaceMatrix_gpu_kernel_1(node,nl);
   }
 
-  // cholmod_print_dense(solverData.rhs, "rhs", &solverData.cholmodCommon);
-
   // call cholmod solve
-
   cholmod_solve2(CHOLMOD_A,                 // system to solve 
                  solverData.factoredMatrix, // factorization to use 
                  solverData.rhs,            // right-hand-side 
@@ -2247,8 +2244,8 @@ void solveSubspaceMatrix_gpu(gpuGrid * gpu_grid, const int nl,
   const int wrapyc = nelyc + paddingyc + 3;
   const int wrapzc = nelzc + paddingzc + 3;
 
-// copy data back to grid format
-#pragma omp for collapse(3)
+  // copy data back to grid format
+  #pragma omp for collapse(3)
   for (int i = 1; i < nxc + 1; i++)
     for (int k = 1; k < nzc + 1; k++)
       for (int j = 1; j < nyc + 1; j++) {
@@ -2261,4 +2258,6 @@ void solveSubspaceMatrix_gpu(gpuGrid * gpu_grid, const int nl,
       }
 }
 
-#endif
+#endif // USE_CHOLMOD
+
+// USE_CUSOLVER现在使用LAPACK在CPU上求解，不需要GPU版本的函数
