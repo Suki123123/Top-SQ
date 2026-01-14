@@ -11,7 +11,8 @@
 
 int main(int argc, char *argv[]) {
   if (argc < 4){
-    printf("Please provide arguments \n\t%s nelx nely nelz <verbose:0|1> <write_file:0|1> <max_iterations> <num_layers>\n",argv[0]);
+    printf("Usage: %s nelx nely nelz [verbose] [write_file] [max_iterations] [num_layers] [cgtol] [method]\n", argv[0]);
+    printf("  method: 0=SIMP (default), 1=Level Set\n");
     return 0; 
   }
   int verbose = 0;
@@ -39,8 +40,19 @@ int main(int argc, char *argv[]) {
   if (argc >= 9){
     cgtol = atof(argv[8]);
   }
+  int method = 0;  // 0=SIMP, 1=Level Set
+  if (argc >= 10){
+    method = atoi(argv[9]);
+  }
   const int cgmax = 200;
 
-  top3dmgcg(nelx, nely, nelz, volfrac, rmin, nl, cgtol, cgmax,verbose,write_result,max_iterations);
+  if (method == 0) {
+    // SIMP方法
+    top3dmgcg(nelx, nely, nelz, volfrac, rmin, nl, cgtol, cgmax, verbose, write_result, max_iterations);
+  } else {
+    // 参数化水平集方法
+    top3d_level_set(nelx, nely, nelz, volfrac, nl, cgtol, verbose, write_result, max_iterations);
+  }
+  
   return EXIT_SUCCESS;
 }

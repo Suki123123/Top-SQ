@@ -37,7 +37,7 @@ DEFS    = $(CHOLMOD_DEF) -DMFLEVELS=$(MFLEVELS) \
 # 4. 源文件列表 (照搬原 Makefile)
 OBJFILES = stencil_methods.o stencil_assembly.o stencil_solvers.o \
            stencil_grid_utility.o stencil_optimization.o local_matrix.o \
-           eightColor_methods.o gpu_grid.o gpu_methods.o
+           eightColor_methods.o gpu_grid.o gpu_methods.o level_set_optimization.o
 OBJ      = $(addprefix lib/,$(OBJFILES))
 
 # ==========================================
