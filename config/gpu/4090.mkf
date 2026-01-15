@@ -1,0 +1,13 @@
+GPU_ARCH_FLAGS = -gpu=cc80
+CFLAGS += $(GPU_ARCH_FLAGS)
+CXXFLAGS += $(GPU_ARCH_FLAGS)
+
+# 2. 定义库路径 (指向你的 local_512)
+SS_DIR = $(HOME)/local_512
+MY_INCL = -I$(SS_DIR)/include -DDTU_HPC
+MY_LIBS = -L$(SS_DIR)/lib -lcholmod -lsuitesparseconfig -lamd -lcolamd -lopenblas -lm
+
+# 3. 将路径注入到编译器标志中
+CFLAGS += $(MY_INCL)
+CXXFLAGS += $(MY_INCL)
+LIBS += $(MY_LIBS)

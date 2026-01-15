@@ -1,0 +1,12 @@
+{
+  "name": "Auto Build on Save",
+  "description": "保存C文件时自动编译",
+  "trigger": {
+    "type": "onFileSave",
+    "pattern": "**/*.{c,h}"
+  },
+  "action": {
+    "type": "shell",
+    "command": "make 2>&1 | head -50"
+  }
+}

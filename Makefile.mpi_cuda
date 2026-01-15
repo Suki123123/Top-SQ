@@ -1,0 +1,73 @@
+# ==========================================
+#  TopOpt MPI + CUDA Makefile
+# ==========================================
+
+# 编译器
+MPICC   = mpicc
+NVCC    = nvcc
+CC      = gcc
+
+# CUDA路径
+CUDA_DIR = /usr/local/cuda
+
+# 编译选项
+CFLAGS  = -O3 -std=c17 -Wno-incompatible-pointer-types
+NVFLAGS = -O3 -arch=sm_89 -std=c++17
+LDFLAGS = -L$(CUDA_DIR)/lib64 -lcudart -lcublas -lcusparse -lcusolver -lopenblas -lm -lstdc++
+
+# MPI路径
+MPI_INCLUDE = $(shell mpicc --showme:compile 2>/dev/null | sed 's/-pthread//g')
+
+# 包含路径
+INCPATH = -I$(CUDA_DIR)/include -Iinclude $(MPI_INCLUDE)
+
+# 源文件
+C_SRCS   = src/mpi_cuda_grid.c src/top3d_mpi_cuda_v3.c src/local_matrix.c
+CU_SRCS  = src/cuda_kernels.cu
+
+# 目标文件
+C_OBJS   = $(C_SRCS:.c=.o)
+CU_OBJS  = $(CU_SRCS:.cu=.o)
+OBJS     = $(C_OBJS) $(CU_OBJS)
+
+# 目标
+TARGET = top3d_mpi
+
+# ==========================================
+#  编译规则
+# ==========================================
+
+all: $(TARGET)
+
+$(TARGET): $(OBJS)
+	@echo "Linking $(TARGET)..."
+	$(MPICC) $(CFLAGS) -o $@ $^ $(LDFLAGS)
+
+src/%.o: src/%.c
+	@echo "Compiling $<..."
+	$(MPICC) $(CFLAGS) $(INCPATH) -c $< -o $@
+
+src/%.o: src/%.cu
+	@echo "Compiling $<..."
+	$(NVCC) $(NVFLAGS) $(INCPATH) -c $< -o $@
+
+clean:
+	rm -f $(TARGET) $(OBJS)
+
+.PHONY: clean all
+
+# ==========================================
+#  使用说明
+# ==========================================
+# 编译:
+#   make -f Makefile.mpi_cuda
+#
+# 运行 (2个GPU):
+#   mpirun -np 2 ./top3d_mpi 64 32 32 0.12 1.5 10 5
+#
+# 参数说明:
+#   nelx nely nelz - 网格尺寸
+#   volfrac - 目标体积分数
+#   rmin - 滤波半径
+#   max_iter - 最大迭代次数
+#   num_levels - 多重网格层级数

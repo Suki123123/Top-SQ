@@ -5,7 +5,10 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+
+#ifdef USE_CHOLMOD
 #include "cholmod.h"
+#endif
 
 #define __force_inline __attribute__((always_inline))
 #define __force_unroll __attribute__((optimize("unroll-loops")))
@@ -79,6 +82,7 @@ struct CSRMatrix {
 };
 
 struct CoarseSolverData {
+#ifdef USE_CHOLMOD
   cholmod_common *cholmodCommon;
   cholmod_sparse *sparseMatrix;
   cholmod_factor *factoredMatrix;
@@ -88,6 +92,16 @@ struct CoarseSolverData {
 
   cholmod_dense *Y_workspace;
   cholmod_dense *E_workspace;
+#else
+  // LAPACK版本
+  int nrows;
+  int nnz;
+  int *h_csr_row_ptr;
+  int *h_csr_col_ind;
+  double *h_csr_val;
+  double *h_b;
+  double *h_x;
+#endif
 };
 
 // Gonjugate gradient data structure

@@ -1,0 +1,11 @@
+{
+  "name": "Build & Test TopOpt",
+  "description": "编译并运行小规模测试",
+  "trigger": {
+    "type": "manual"
+  },
+  "action": {
+    "type": "shell",
+    "command": "make clean && make && echo '=== Running Test ===' && ./top3d 32 32 32 1 0 3"
+  }
+}
